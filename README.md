@@ -4,7 +4,7 @@
 
 AnaLens is a browser-first analytics workspace for discrete manufacturers. It helps teams turn production spreadsheets into validated operational metrics, evidence-backed loss assessments, and improvement opportunities.
 
-## Current release: Data Foundation 0.6
+## Current release: Data Foundation 0.7 — Cross-session Comparison
 
 The first development milestone includes:
 
@@ -26,6 +26,10 @@ The first development milestone includes:
 - Saved-session management to reopen, rename, delete, and export complete JSON analysis packages; JSON packages can be imported into another AnaLens browser workspace without overwriting the source session.
 - Reusable production and downtime column-mapping profiles, matched against the exact source header set and stored locally in IndexedDB.
 - Versioned session records and validation when restoring stored data; local-storage failures are surfaced rather than silently ignored.
+- A cross-session comparison workspace for baseline/follow-up sessions or separate date windows within one saved analysis.
+- Independent date, line, shift, and product scopes on both comparison sides.
+- OEE-component, production-output, and categorized-downtime differences, including downtime minutes per 100 planned production hours.
+- Downloadable HTML comparison reports with initiative annotations, event-link coverage, percentage-point KPI deltas, and explicit interpretation boundaries.
 - Row-level inspection that connects validation findings to normalized production records or downtime events, with source worksheet row references and original imported values retained in the browser and included in saved sessions.
 - CSV exports quote data and neutralize formula-leading cells to reduce spreadsheet formula-injection risk.
 - Unit tests and a GitHub Actions verification workflow.
@@ -66,7 +70,7 @@ Required for the first production analysis: date, production line, planned produ
 
 Optional fields: shift, product, rejected output, ideal cycle time (seconds), and planned output. Without valid ideal cycle time, performance and OEE are unavailable or limited rather than inferred.
 
-The import workflow handles production-summary worksheets and separately mapped downtime-event worksheets. The two data grains remain separate. The investigation workspace filters the canonical records and follows a validation issue back to its exact production or downtime source. Original source row values are retained with the analysis. Saved sessions persist locally in IndexedDB and restore the dataset plus its investigation filters and selected source context. Mapping profiles are reusable only when the source contains the exact header set used to create them; changed schemas still require manual review. JSON session packages preserve source Date values and can be moved manually between browsers. Cloud authentication and cloud synchronization are not part of this milestone.
+The import workflow handles production-summary worksheets and separately mapped downtime-event worksheets. The two data grains remain separate. The investigation workspace filters the canonical records and follows a validation issue back to its exact production or downtime source. Original source row values are retained with the analysis. Saved sessions persist locally in IndexedDB and restore the dataset plus its investigation filters and selected source context. Mapping profiles are reusable only when the source contains the exact header set used to create them; changed schemas still require manual review. JSON session packages preserve source Date values and can be moved manually between browsers. Cross-session comparisons read from saved sessions, apply independent filters on each side, and report descriptive differences rather than causal proof. Comparison scopes should be aligned for product/shift mix, planned time, and event-log completeness before interpreting changes. Cloud authentication and cloud synchronization are not part of this milestone.
 
 ## Data model boundary
 

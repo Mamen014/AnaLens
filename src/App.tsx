@@ -20,8 +20,9 @@ import {
 import type {
   AnalysisSession, AnalysisSessionSummary, AnalysisViewState, MappingProfile, MappingProfileKind,
 } from './sessionStore';
+import { ComparisonWorkspace } from './ComparisonWorkspace';
 
-type View = 'overview' | 'data' | 'method' | 'sessions';
+type View = 'overview' | 'data' | 'method' | 'sessions' | 'comparison';
 
 const initialDataset = createDemoDataset();
 const fmtNumber = (value: number): string => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
@@ -477,6 +478,9 @@ function App() {
           <button className={view === 'sessions' ? 'nav-item active' : 'nav-item'} onClick={() => { setView('sessions'); void refreshSavedSessions(); }}>
             <FolderOpen size={17} /><span>Saved analyses</span>
           </button>
+          <button className={view === 'comparison' ? 'nav-item active' : 'nav-item'} onClick={() => { setView('comparison'); void refreshSavedSessions(); }}>
+            <BarChart3 size={17} /><span>Compare analyses</span>
+          </button>
         </nav>
 
         <div className="sidebar-separator" />
@@ -503,7 +507,7 @@ function App() {
 
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{view === 'overview' ? 'Overview' : view === 'data' ? 'Data workspace' : view === 'sessions' ? 'Saved analyses' : 'Methodology'}</strong></div>
+          <div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{view === 'overview' ? 'Overview' : view === 'data' ? 'Data workspace' : view === 'sessions' ? 'Saved analyses' : view === 'comparison' ? 'Compare analyses' : 'Methodology'}</strong></div>
           <div className="topbar-right">
             <span className={dataset.source === 'demo' ? 'demo-pill' : 'live-pill'}><span />{dataset.source === 'demo' ? 'SYNTHETIC DATA' : 'LOCAL DATA'}</span>
             <button className="icon-button topbar-help" title="Methodology" onClick={() => setView('method')}><CircleHelp size={17} /></button>
@@ -537,6 +541,13 @@ function App() {
             onDelete={(id) => { void deleteSavedSession(id); }}
             onExportPackage={(id) => { void exportSavedSession(id); }}
             onImportPackage={(file) => { void importSessionPackage(file); }}
+          />
+        )}
+        {view === 'comparison' && (
+          <ComparisonWorkspace
+            sessions={savedSessions}
+            error={sessionStorageError}
+            onRefresh={() => { void refreshSavedSessions(); }}
           />
         )}
         {view === 'data' && (
