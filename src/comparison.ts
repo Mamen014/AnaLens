@@ -177,7 +177,7 @@ export function createOperationalComparison(
     const before = baseline.kpis[key];
     const after = comparison.kpis[key];
     const hasValues = before.value !== null && after.value !== null;
-    const status = !hasValues
+    const status: ComparisonMetricDelta['status'] = !hasValues
       ? 'unavailable'
       : before.status === 'limited' || after.status === 'limited'
         ? 'limited'
