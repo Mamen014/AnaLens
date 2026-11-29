@@ -26,7 +26,7 @@ The first development milestone includes:
 - Saved-session management to reopen, rename, delete, and export complete JSON analysis packages; JSON packages can be imported into another AnaLens browser workspace without overwriting the source session.
 - Reusable production and downtime column-mapping profiles, matched against the exact source header set and stored locally in IndexedDB.
 - Versioned session records and validation when restoring stored data; local-storage failures are surfaced rather than silently ignored.
-- Row-level inspection that connects validation findings to normalized production records or downtime events, with source worksheet row references and original imported values preserved locally in memory.
+- Row-level inspection that connects validation findings to normalized production records or downtime events, with source worksheet row references and original imported values retained in the browser and included in saved sessions.
 - CSV exports quote data and neutralize formula-leading cells to reduce spreadsheet formula-injection risk.
 - Unit tests and a GitHub Actions verification workflow.
 
