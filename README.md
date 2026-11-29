@@ -78,4 +78,4 @@ A ProductionRecord represents a line/shift/product/time-bucket summary. A Downti
 
 ## Synthetic demo
 
-The synthetic dataset is explicitly labelled. It is generated for product demonstration and repeatable unit tests; it is not customer data and should not be used to benchmark a real facility.
+The synthetic dataset is explicitly labelled. It is generated for product demonstration and repeatable unit tests, it is not customer data and should not be used to benchmark a real facility.
