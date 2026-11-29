@@ -1,0 +1,13 @@
+production_record_id,event_date,shift,production_line,product_id,downtime_category,duration_minutes,start_time
+PR-001,2026-10-01,A,Line 01,Housing-A,Equipment,20,07:10
+PR-001,2026-10-01,A,Line 01,Housing-A,Material shortage,10,11:40
+PR-002,2026-10-01,B,Line 01,Bracket-B,Changeover,12,15:20
+PR-002,2026-10-01,B,Line 01,Bracket-B,Quality adjustment,8,19:10
+PR-003,2026-10-01,A,Line 02,Shaft-C,Equipment,30,08:05
+PR-003,2026-10-01,A,Line 02,Shaft-C,Material shortage,15,12:15
+PR-004,2026-10-02,B,Line 02,Cover-D,Changeover,15,16:30
+PR-004,2026-10-02,B,Line 02,Cover-D,Utilities,7,20:05
+PR-005,2026-10-02,A,Line 03,Mount-E,Equipment,10,07:50
+PR-005,2026-10-02,A,Line 03,Mount-E,Material shortage,5,13:00
+PR-006,2026-10-02,B,Line 03,Housing-A,Equipment,40,15:40
+PR-006,2026-10-02,B,Line 03,Housing-A,Changeover,20,20:00

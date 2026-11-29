@@ -1,0 +1,7 @@
+record_id,date,shift,production_line,product_id,planned_minutes,operating_minutes,total_output,good_output,rejected_output,ideal_cycle_time_seconds,planned_output
+PR-001,2026-10-01,A,Line 01,Housing-A,450,420,1310,1288,22,18,1350
+PR-002,2026-10-01,B,Line 01,Bracket-B,450,430,1570,1540,30,16,1600
+PR-003,2026-10-01,A,Line 02,Shaft-C,450,405,1100,1078,22,22,1180
+PR-004,2026-10-02,B,Line 02,Cover-D,450,428,1240,1208,32,20,1300
+PR-005,2026-10-02,A,Line 03,Mount-E,450,435,1620,1600,20,15,1650
+PR-006,2026-10-02,B,Line 03,Housing-A,450,390,1200,1180,20,18,1300
