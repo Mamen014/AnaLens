@@ -2,17 +2,26 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Activity, AlertCircle, AlertTriangle, ArrowDownToLine, ArrowRight, ArrowUpRight,
   BarChart3, BookOpen, Check, CheckCircle2, CircleHelp, Clock3,
-  Database, Eye, FileDown, FileSpreadsheet, Filter, Gauge, Info, LayoutDashboard, RefreshCw,
-  ShieldCheck, Sparkles, UploadCloud, Wrench, X,
+  Database, Eye, FileDown, FileJson, FileSpreadsheet, FileUp, Filter, FolderOpen, Gauge, Info, LayoutDashboard, Pencil, RefreshCw,
+  Save, ShieldCheck, Sparkles, Trash2, UploadCloud, Wrench, X,
 } from 'lucide-react';
 import { calculateKpis, createDemoDataset, downtimePareto, DOWNTIME_FIELD_DEFINITIONS, FIELD_DEFINITIONS, normalizeDowntimeEvents, normalizeRows, suggestColumnMapping, suggestDowntimeColumnMapping, validateDataset } from './engine';
 import { readUpload } from './importer';
 import { escapeCsvCell } from './csv';
 import { buildAnalysisReport } from './report';
-import { DEFAULT_INVESTIGATION_FILTERS, filterDowntimeEvents, filterProductionRows } from './investigation';
+import { filterDowntimeEvents, filterProductionRows } from './investigation';
 import type { Dataset, DowntimeFieldKey, FieldKey, ImportedWorkbook, Metric, ProductionRecord, QualityIssue } from './types';
+import {
+  DEFAULT_ANALYSIS_VIEW_STATE, deleteAnalysisSession, deleteMappingProfile, isMappingProfileCompatible,
+  listAnalysisSessions, listMappingProfiles, loadAnalysisSession, parseAnalysisSessionExport,
+  renameAnalysisSession, saveAnalysisSession, saveMappingProfile as persistMappingProfile,
+  stringifyAnalysisSessionExport, SESSION_SCHEMA_VERSION,
+} from './sessionStore';
+import type {
+  AnalysisSession, AnalysisSessionSummary, AnalysisViewState, MappingProfile, MappingProfileKind,
+} from './sessionStore';
 
-type View = 'overview' | 'data' | 'method';
+type View = 'overview' | 'data' | 'method' | 'sessions';
 
 const initialDataset = createDemoDataset();
 const fmtNumber = (value: number): string => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(value);
@@ -32,7 +41,45 @@ function App() {
   const [fileError, setFileError] = useState('');
   const [notice, setNotice] = useState('');
   const [isReading, setIsReading] = useState(false);
+  const [investigationState, setInvestigationState] = useState<AnalysisViewState>(DEFAULT_ANALYSIS_VIEW_STATE);
+  const [savedSessions, setSavedSessions] = useState<AnalysisSessionSummary[]>([]);
+  const [mappingProfiles, setMappingProfiles] = useState<MappingProfile[]>([]);
+  const [sessionStorageError, setSessionStorageError] = useState('');
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [sessionName, setSessionName] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const refreshSavedSessions = async () => {
+    try {
+      setSavedSessions(await listAnalysisSessions());
+      setSessionStorageError('');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'Saved analyses could not be accessed in this browser.');
+    }
+  };
+
+  const refreshMappingProfiles = async () => {
+    try {
+      setMappingProfiles(await listMappingProfiles());
+      setSessionStorageError('');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'Mapping profiles could not be accessed in this browser.');
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([listAnalysisSessions(), listMappingProfiles()]).then(([sessions, profiles]) => {
+      if (active) {
+        setSavedSessions(sessions);
+        setMappingProfiles(profiles);
+      }
+    }).catch((error: unknown) => {
+      if (active) setSessionStorageError(error instanceof Error ? error.message : 'Local workspace data could not be accessed in this browser.');
+    });
+    return () => { active = false; };
+  }, []);
 
   const rows = dataset.productionRows;
   const kpis = useMemo(() => calculateKpis(rows), [rows]);
@@ -146,6 +193,8 @@ function App() {
       downtimeEvents: [],
     };
     setDataset(nextDataset);
+    setInvestigationState(DEFAULT_ANALYSIS_VIEW_STATE);
+    setActiveSessionId(null);
     setWorkbook(null);
     setDowntimeWorkbook(null);
     setDowntimeMapping({});
@@ -159,6 +208,8 @@ function App() {
     if (!activeDowntimeSheet) return;
     const result = normalizeDowntimeEvents(activeDowntimeSheet.rows, downtimeMapping, dataset.productionRows);
     setDataset((current) => ({ ...current, downtimeEvents: result.events }));
+    setInvestigationState(DEFAULT_ANALYSIS_VIEW_STATE);
+    setActiveSessionId(null);
     setDowntimeWorkbook(null);
     setView('overview');
     setNotice(
@@ -170,6 +221,8 @@ function App() {
 
   const resetDemo = () => {
     setDataset(initialDataset);
+    setInvestigationState(DEFAULT_ANALYSIS_VIEW_STATE);
+    setActiveSessionId(null);
     setWorkbook(null);
     setDowntimeWorkbook(null);
     setDowntimeMapping({});
@@ -201,6 +254,191 @@ function App() {
     anchor.download = 'analens-' + safeName + '-report.html';
     anchor.click();
     URL.revokeObjectURL(url);
+  };
+
+
+  const openSaveDialog = () => {
+    const activeName = savedSessions.find((session) => session.id === activeSessionId)?.name;
+    setSessionName(activeName ?? dataset.name);
+    setSessionStorageError('');
+    setSaveDialogOpen(true);
+  };
+
+  const saveCurrentSession = async () => {
+    const normalizedName = sessionName.trim();
+    if (!normalizedName) {
+      setSessionStorageError('Enter a name for this saved analysis.');
+      return;
+    }
+    const existing = savedSessions.find((session) => session.id === activeSessionId);
+    const now = new Date().toISOString();
+    const session: AnalysisSession = {
+      schemaVersion: SESSION_SCHEMA_VERSION,
+      id: activeSessionId ?? (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : 'session-' + Date.now() + '-' + Math.random().toString(36).slice(2)),
+      name: normalizedName,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      dataset,
+      viewState: investigationState,
+    };
+    try {
+      const summary = await saveAnalysisSession(session);
+      setSavedSessions((current) => [summary, ...current.filter((item) => item.id !== summary.id)]);
+      setActiveSessionId(session.id);
+      setSaveDialogOpen(false);
+      setSessionStorageError('');
+      setNotice('Saved "' + normalizedName + '" in this browser. The source records remain local.');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The analysis could not be saved.');
+    }
+  };
+
+  const openSavedSession = async (id: string) => {
+    try {
+      const session = await loadAnalysisSession(id);
+      const validRecordIds = new Set(session.dataset.productionRows.map((row) => row.id));
+      const validEventIds = new Set(session.dataset.downtimeEvents.map((event) => event.id));
+      setDataset(session.dataset);
+      setWorkbook(null);
+      setDowntimeWorkbook(null);
+      setMapping({});
+      setDowntimeMapping({});
+      setFileError('');
+      setInvestigationState({
+        ...session.viewState,
+        selectedRecordId: session.viewState.selectedRecordId && validRecordIds.has(session.viewState.selectedRecordId)
+          ? session.viewState.selectedRecordId : null,
+        selectedEventId: session.viewState.selectedEventId && validEventIds.has(session.viewState.selectedEventId)
+          ? session.viewState.selectedEventId : null,
+      });
+      setActiveSessionId(session.id);
+      setView('overview');
+      setNotice('Opened saved analysis "' + session.name + '".');
+      setSessionStorageError('');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The saved analysis could not be opened.');
+    }
+  };
+
+  const renameSavedSession = async (id: string, name: string) => {
+    try {
+      const renamed = await renameAnalysisSession(id, name);
+      setSavedSessions((current) => [renamed, ...current.filter((item) => item.id !== id)]);
+      setSessionStorageError('');
+      setNotice('Saved analysis renamed to "' + renamed.name + '".');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The saved analysis could not be renamed.');
+      throw error;
+    }
+  };
+
+  const deleteSavedSession = async (id: string) => {
+    const target = savedSessions.find((session) => session.id === id);
+    if (!window.confirm('Delete the saved analysis "' + (target?.name ?? 'Untitled analysis') + '" from this browser?')) return;
+    try {
+      await deleteAnalysisSession(id);
+      setSavedSessions((current) => current.filter((item) => item.id !== id));
+      if (activeSessionId === id) setActiveSessionId(null);
+      setSessionStorageError('');
+      setNotice('Saved analysis deleted from this browser.');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The saved analysis could not be deleted.');
+    }
+  };
+
+
+  const exportSavedSession = async (id: string) => {
+    try {
+      const session = await loadAnalysisSession(id);
+      const content = stringifyAnalysisSessionExport(session);
+      const safeName = session.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'manufacturing-analysis';
+      const url = URL.createObjectURL(new Blob([content], { type: 'application/json;charset=utf-8' }));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'analens-' + safeName + '-session.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setSessionStorageError('');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The analysis package could not be exported.');
+    }
+  };
+
+  const importSessionPackage = async (file: File) => {
+    try {
+      if (file.size > 50 * 1024 * 1024) throw new Error('Analysis packages larger than 50 MB cannot be imported.');
+      const imported = parseAnalysisSessionExport(await file.text());
+      const now = new Date().toISOString();
+      const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : 'session-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      const importedName = (imported.name + ' (imported)').slice(0, 80);
+      const session: AnalysisSession = {
+        ...imported,
+        id,
+        name: importedName,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const summary = await saveAnalysisSession(session);
+      setSavedSessions((current) => [summary, ...current.filter((item) => item.id !== id)]);
+      setSessionStorageError('');
+      setNotice('Imported "' + importedName + '" into this browser. The original saved analysis was not changed.');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The analysis package could not be imported.');
+    }
+  };
+
+  const saveCurrentMappingProfile = async (
+    kind: MappingProfileKind,
+    headers: string[],
+    mapping: Partial<Record<FieldKey | DowntimeFieldKey, string>>,
+  ) => {
+    const name = window.prompt('Name this ' + kind + ' mapping profile (maximum 80 characters):');
+    if (!name?.trim()) return;
+    const now = new Date().toISOString();
+    const profile: MappingProfile = {
+      id: typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : 'profile-' + Date.now() + '-' + Math.random().toString(36).slice(2),
+      name,
+      kind,
+      headers,
+      mapping,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await persistMappingProfile(profile);
+      await refreshMappingProfiles();
+      setNotice('Saved "' + name.trim() + '" as a local ' + kind + ' mapping profile.');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The mapping profile could not be saved.');
+    }
+  };
+
+  const applyMappingProfile = (profile: MappingProfile) => {
+    if (profile.kind === 'production') {
+      setMapping(profile.mapping as Partial<Record<FieldKey, string>>);
+    } else {
+      setDowntimeMapping(profile.mapping as Partial<Record<DowntimeFieldKey, string>>);
+    }
+    setNotice('Applied mapping profile "' + profile.name + '". Review the mapped fields before importing.');
+  };
+
+  const removeMappingProfile = async (id: string) => {
+    const target = mappingProfiles.find((profile) => profile.id === id);
+    if (!window.confirm('Delete mapping profile "' + (target?.name ?? 'Untitled profile') + '" from this browser?')) return;
+    try {
+      await deleteMappingProfile(id);
+      setMappingProfiles((current) => current.filter((profile) => profile.id !== id));
+      setSessionStorageError('');
+      setNotice('Mapping profile deleted from this browser.');
+    } catch (error) {
+      setSessionStorageError(error instanceof Error ? error.message : 'The mapping profile could not be deleted.');
+    }
   };
 
   const exportDowntimeCsv = () => {
@@ -236,6 +474,9 @@ function App() {
           <button className={view === 'method' ? 'nav-item active' : 'nav-item'} onClick={() => setView('method')}>
             <BookOpen size={17} /><span>Methodology</span>
           </button>
+          <button className={view === 'sessions' ? 'nav-item active' : 'nav-item'} onClick={() => { setView('sessions'); void refreshSavedSessions(); }}>
+            <FolderOpen size={17} /><span>Saved analyses</span>
+          </button>
         </nav>
 
         <div className="sidebar-separator" />
@@ -262,7 +503,7 @@ function App() {
 
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{view === 'overview' ? 'Overview' : view === 'data' ? 'Data workspace' : 'Methodology'}</strong></div>
+          <div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{view === 'overview' ? 'Overview' : view === 'data' ? 'Data workspace' : view === 'sessions' ? 'Saved analyses' : 'Methodology'}</strong></div>
           <div className="topbar-right">
             <span className={dataset.source === 'demo' ? 'demo-pill' : 'live-pill'}><span />{dataset.source === 'demo' ? 'SYNTHETIC DATA' : 'LOCAL DATA'}</span>
             <button className="icon-button topbar-help" title="Methodology" onClick={() => setView('method')}><CircleHelp size={17} /></button>
@@ -271,10 +512,41 @@ function App() {
 
         {notice && <div className="notice-banner"><CheckCircle2 size={16} />{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={15} /></button></div>}
 
-        {view === 'overview' && <Overview dataset={dataset} issues={issues} onImport={openProductionPicker} onExport={exportCsv} onExportReport={exportReport} onExportDowntime={exportDowntimeCsv} onReset={resetDemo} />}
+        {view === 'overview' && (
+          <Overview
+            dataset={dataset}
+            issues={issues}
+            viewState={investigationState}
+            onViewStateChange={setInvestigationState}
+            onImport={openProductionPicker}
+            onExport={exportCsv}
+            onExportReport={exportReport}
+            onExportDowntime={exportDowntimeCsv}
+            onReset={resetDemo}
+            onSaveSession={openSaveDialog}
+          />
+        )}
+        {view === 'sessions' && (
+          <SessionsWorkspace
+            sessions={savedSessions}
+            error={sessionStorageError}
+            onRefresh={() => { void refreshSavedSessions(); }}
+            onSaveCurrent={openSaveDialog}
+            onOpen={(id) => { void openSavedSession(id); }}
+            onRename={renameSavedSession}
+            onDelete={(id) => { void deleteSavedSession(id); }}
+            onExportPackage={(id) => { void exportSavedSession(id); }}
+            onImportPackage={(file) => { void importSessionPackage(file); }}
+          />
+        )}
         {view === 'data' && (
           <DataWorkspace
             dataset={dataset}
+            storageError={sessionStorageError}
+            mappingProfiles={mappingProfiles}
+            onSaveMappingProfile={saveCurrentMappingProfile}
+            onApplyMappingProfile={applyMappingProfile}
+            onDeleteMappingProfile={(id) => { void removeMappingProfile(id); }}
             workbook={workbook}
             sheetName={sheetName}
             activeRows={activeSheet?.rows ?? []}
@@ -301,30 +573,44 @@ function App() {
           />
         )}
         {view === 'method' && <Methodology />}
+        {saveDialogOpen && (
+          <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSaveDialogOpen(false); }}>
+            <section className="session-save-dialog" role="dialog" aria-modal="true" aria-labelledby="save-session-title">
+              <div className="panel-heading"><div><h3 id="save-session-title">Save analysis session</h3><p>Store this dataset and its investigation state in this browser.</p></div><button className="icon-button" onClick={() => setSaveDialogOpen(false)} aria-label="Close save dialog"><X size={17} /></button></div>
+              <label className="session-name-field"><span>SESSION NAME</span><input autoFocus maxLength={80} value={sessionName} onChange={(event) => setSessionName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void saveCurrentSession(); }} /></label>
+              <div className="session-save-summary"><span>{fmtNumber(dataset.productionRows.length)} production records</span><span>{fmtNumber(dataset.downtimeEvents.length)} downtime events</span><span>{dataset.source === 'demo' ? 'Synthetic demo' : 'Uploaded data'}</span></div>
+              <p className="session-local-note"><ShieldCheck size={14} />Data is saved locally in this browser profile. It is not uploaded or synced to a server.</p>
+              {sessionStorageError && <div className="file-error"><AlertTriangle size={14} />{sessionStorageError}</div>}
+              <div className="session-dialog-actions"><button className="button-secondary" onClick={() => setSaveDialogOpen(false)}>Cancel</button><button className="button-primary" onClick={() => void saveCurrentSession()} disabled={!sessionName.trim()}>Save session <Save size={14} /></button></div>
+            </section>
+          </div>
+        )}
       </main>
     </div>
   );
 }
 
-function Overview({ dataset, issues, onImport, onExport, onExportReport, onExportDowntime, onReset }: {
-  dataset: Dataset; issues: QualityIssue[];
-  onImport: () => void; onExport: () => void; onExportReport: () => void; onExportDowntime: () => void; onReset: () => void;
+function Overview({ dataset, issues, viewState, onViewStateChange, onImport, onExport, onExportReport, onExportDowntime, onReset, onSaveSession }: {
+  dataset: Dataset; issues: QualityIssue[]; viewState: AnalysisViewState;
+  onViewStateChange: (next: AnalysisViewState) => void;
+  onImport: () => void; onExport: () => void; onExportReport: () => void; onExportDowntime: () => void; onReset: () => void; onSaveSession: () => void;
 }) {
-  const [filters, setFilters] = useState(DEFAULT_INVESTIGATION_FILTERS);
-  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [selectedIssue, setSelectedIssue] = useState<QualityIssue | null>(null);
-  const [showAllRecords, setShowAllRecords] = useState(false);
-  const [showAllIssues, setShowAllIssues] = useState(false);
-
-  useEffect(() => {
-    setFilters(DEFAULT_INVESTIGATION_FILTERS);
-    setSelectedRecordId(null);
-    setSelectedEventId(null);
-    setSelectedIssue(null);
-    setShowAllRecords(false);
-    setShowAllIssues(false);
-  }, [dataset]);
+  const filters = viewState.filters;
+  const selectedRecordId = viewState.selectedRecordId;
+  const selectedEventId = viewState.selectedEventId;
+  const selectedIssue = viewState.selectedIssue;
+  const showAllRecords = viewState.showAllRecords;
+  const showAllIssues = viewState.showAllIssues;
+  const updateViewState = (patch: Partial<AnalysisViewState>) => onViewStateChange({ ...viewState, ...patch });
+  const setFilters = (next: typeof filters | ((current: typeof filters) => typeof filters)) => {
+    updateViewState({ filters: typeof next === 'function' ? next(filters) : next });
+  };
+  const setShowAllRecords = (next: boolean | ((current: boolean) => boolean)) => {
+    updateViewState({ showAllRecords: typeof next === 'function' ? next(showAllRecords) : next });
+  };
+  const setShowAllIssues = (next: boolean | ((current: boolean) => boolean)) => {
+    updateViewState({ showAllIssues: typeof next === 'function' ? next(showAllIssues) : next });
+  };
 
   const lines = Array.from(new Set(dataset.productionRows.map((row) => row.lineId).filter(Boolean))).sort();
   const shifts = Array.from(new Set(dataset.productionRows.map((row) => row.shift).filter((value): value is string => Boolean(value)))).sort();
@@ -376,36 +662,24 @@ function Overview({ dataset, issues, onImport, onExport, onExportReport, onExpor
   const visibleRecords = showAllRecords ? filteredProductionRows : filteredProductionRows.slice(0, 10);
   const visibleIssues = showAllIssues ? scopedIssues : scopedIssues.slice(0, 12);
 
-  const clearFilters = () => setFilters(DEFAULT_INVESTIGATION_FILTERS);
+  const clearFilters = () => setFilters(DEFAULT_ANALYSIS_VIEW_STATE.filters);
   const inspectRecord = (record: ProductionRecord) => {
-    setSelectedRecordId(record.id);
-    setSelectedEventId(null);
-    setSelectedIssue(null);
+    updateViewState({ selectedRecordId: record.id, selectedEventId: null, selectedIssue: null });
   };
   const inspectEvent = (event: Dataset['downtimeEvents'][number]) => {
-    setSelectedEventId(event.id);
-    setSelectedRecordId(event.productionRecordId);
-    setSelectedIssue(null);
+    updateViewState({ selectedEventId: event.id, selectedRecordId: event.productionRecordId, selectedIssue: null });
   };
   const inspectIssue = (issue: QualityIssue) => {
-    setSelectedIssue(issue);
     if (issue.sourceType === 'production' && issue.sourceId) {
-      setSelectedRecordId(issue.sourceId);
-      setSelectedEventId(null);
+      updateViewState({ selectedIssue: issue, selectedRecordId: issue.sourceId, selectedEventId: null });
     } else if (issue.sourceType === 'downtime' && issue.sourceId) {
       const event = dataset.downtimeEvents.find((item) => item.id === issue.sourceId);
-      setSelectedEventId(event?.id ?? null);
-      setSelectedRecordId(event?.productionRecordId ?? null);
+      updateViewState({ selectedIssue: issue, selectedEventId: event?.id ?? null, selectedRecordId: event?.productionRecordId ?? null });
     } else {
-      setSelectedRecordId(null);
-      setSelectedEventId(null);
+      updateViewState({ selectedIssue: issue, selectedRecordId: null, selectedEventId: null });
     }
   };
-  const clearSelection = () => {
-    setSelectedRecordId(null);
-    setSelectedEventId(null);
-    setSelectedIssue(null);
-  };
+  const clearSelection = () => updateViewState({ selectedRecordId: null, selectedEventId: null, selectedIssue: null });
 
   return (
     <div className="page-content">
@@ -416,6 +690,7 @@ function Overview({ dataset, issues, onImport, onExport, onExportReport, onExpor
           <p>Turn production records into a clearer picture of performance, losses, and improvement opportunities.</p>
         </div>
         <div className="heading-actions">
+          <button className="button-secondary" onClick={onSaveSession}><Save size={15} />Save analysis</button>
           <button className="button-secondary" onClick={onExportReport}><FileDown size={15} />Download report</button>
           <button className="button-secondary" onClick={onReset}><RefreshCw size={15} />Reset demo</button>
           <button className="button-primary" onClick={onImport}><UploadCloud size={16} />Import your data</button>
@@ -646,17 +921,50 @@ function Finding({ icon, accent, title, evidence, action }: { icon: React.ReactN
   );
 }
 
-function DataWorkspace({ dataset, workbook, sheetName, activeRows, headers, mapping, fileError, isReading, canImport, downtimeWorkbook, downtimeSheetName, downtimeRows, downtimeHeaders, downtimeMapping, canImportDowntime, onSheetChange, onMappingChange, onImport, onOpenPicker, onOpenDowntimePicker, onDowntimeSheetChange, onDowntimeMappingChange, onImportDowntime, onReset }: {
-  dataset: Dataset; workbook: ImportedWorkbook | null; sheetName: string; activeRows: Array<Record<string, unknown>>;
+function MappingProfileToolbar({ kind, profiles, selectedId, mappedCount, onSelect, onSave, onDelete }: {
+  kind: MappingProfileKind;
+  profiles: MappingProfile[];
+  selectedId: string;
+  mappedCount: number;
+  onSelect: (id: string) => void;
+  onSave: () => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="mapping-profile-toolbar">
+      <label><span>SAVED {kind.toUpperCase()} MAPPINGS</span><select value={selectedId} onChange={(event) => onSelect(event.target.value)}><option value="">Apply a saved mapping…</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></label>
+      <div className="mapping-profile-actions">
+        <button className="small-action" onClick={onSave} disabled={!mappedCount}><Save size={13} />Save profile</button>
+        <button className="small-action danger-action" onClick={() => onDelete(selectedId)} disabled={!selectedId}><Trash2 size={13} />Delete</button>
+      </div>
+    </div>
+  );
+}
+
+function DataWorkspace({ dataset, storageError, mappingProfiles, onSaveMappingProfile, onApplyMappingProfile, onDeleteMappingProfile, workbook, sheetName, activeRows, headers, mapping, fileError, isReading, canImport, downtimeWorkbook, downtimeSheetName, downtimeRows, downtimeHeaders, downtimeMapping, canImportDowntime, onSheetChange, onMappingChange, onImport, onOpenPicker, onOpenDowntimePicker, onDowntimeSheetChange, onDowntimeMappingChange, onImportDowntime, onReset }: {
+  dataset: Dataset; storageError: string; mappingProfiles: MappingProfile[]; workbook: ImportedWorkbook | null; sheetName: string; activeRows: Array<Record<string, unknown>>;
   headers: string[]; mapping: Partial<Record<FieldKey, string>>; fileError: string; isReading: boolean; canImport: boolean;
   downtimeWorkbook: ImportedWorkbook | null; downtimeSheetName: string; downtimeRows: Array<Record<string, unknown>>; downtimeHeaders: string[];
   downtimeMapping: Partial<Record<DowntimeFieldKey, string>>; canImportDowntime: boolean;
+  onSaveMappingProfile: (kind: MappingProfileKind, headers: string[], mapping: Partial<Record<FieldKey | DowntimeFieldKey, string>>) => void;
+  onApplyMappingProfile: (profile: MappingProfile) => void;
+  onDeleteMappingProfile: (id: string) => void;
   onSheetChange: (name: string) => void;
   onMappingChange: (key: FieldKey, value: string) => void; onImport: () => void; onOpenPicker: () => void;
   onOpenDowntimePicker: () => void; onDowntimeSheetChange: (name: string) => void;
   onDowntimeMappingChange: (key: DowntimeFieldKey, value: string) => void; onImportDowntime: () => void; onReset: () => void;
 }) {
   const requiredFields = FIELD_DEFINITIONS.filter((field) => field.required);
+  const [productionProfileId, setProductionProfileId] = useState('');
+  const [downtimeProfileId, setDowntimeProfileId] = useState('');
+  const productionProfiles = mappingProfiles.filter((profile) => isMappingProfileCompatible(profile, 'production', headers));
+  const downtimeProfiles = mappingProfiles.filter((profile) => isMappingProfileCompatible(profile, 'downtime', downtimeHeaders));
+  useEffect(() => {
+    if (!productionProfiles.some((profile) => profile.id === productionProfileId)) setProductionProfileId('');
+  }, [productionProfiles, productionProfileId]);
+  useEffect(() => {
+    if (!downtimeProfiles.some((profile) => profile.id === downtimeProfileId)) setDowntimeProfileId('');
+  }, [downtimeProfiles, downtimeProfileId]);
   const selectedCount = Object.values(mapping).filter(Boolean).length;
   const missingFields = requiredFields.filter((field) => !mapping[field.key]);
   const needsTime = !mapping.operatingMinutes && !mapping.downtimeMinutes;
@@ -670,6 +978,7 @@ function DataWorkspace({ dataset, workbook, sheetName, activeRows, headers, mapp
       </section>
 
       <div className="privacy-banner"><ShieldCheck size={18} /><div><strong>Your source data stays in this browser.</strong><span>AnaLens processes the selected file locally. No source rows are sent to a backend service.</span></div><span className="privacy-badge">LOCAL PROCESSING</span></div>
+      {storageError && <div className="file-error"><AlertTriangle size={15} />{storageError}</div>}
 
       {!workbook ? (
         <section className="upload-layout">
@@ -700,6 +1009,9 @@ function DataWorkspace({ dataset, workbook, sheetName, activeRows, headers, mapp
           {workbook.sheets.length > 1 && <div className="sheet-select"><label htmlFor="sheet-select">WORKSHEET</label><select id="sheet-select" value={sheetName} onChange={(event) => onSheetChange(event.target.value)}>{workbook.sheets.map((sheet) => <option key={sheet.name} value={sheet.name}>{sheet.name}</option>)}</select></div>}
           <section className="panel mapping-panel">
             <div className="panel-heading"><div><h3>Map your columns</h3><p>Suggestions are based on header names. Confirm each required field yourself.</p></div><span className="mapping-progress">{selectedCount} mapped</span></div>
+            <MappingProfileToolbar kind="production" profiles={productionProfiles} selectedId={productionProfileId} mappedCount={selectedCount}
+              onSelect={(id) => { setProductionProfileId(id); const profile = productionProfiles.find((item) => item.id === id); if (profile) onApplyMappingProfile(profile); }}
+              onSave={() => onSaveMappingProfile('production', headers, mapping)} onDelete={onDeleteMappingProfile} />
             <div className="mapping-grid">
               {FIELD_DEFINITIONS.map((field) => {
                 const value = mapping[field.key] ?? '';
@@ -748,6 +1060,9 @@ function DataWorkspace({ dataset, workbook, sheetName, activeRows, headers, mapp
             </div>
             {downtimeWorkbook.sheets.length > 1 && <div className="sheet-select"><label htmlFor="downtime-sheet-select">EVENT WORKSHEET</label><select id="downtime-sheet-select" value={downtimeSheetName} onChange={(event) => onDowntimeSheetChange(event.target.value)}>{downtimeWorkbook.sheets.map((sheet) => <option key={sheet.name} value={sheet.name}>{sheet.name}</option>)}</select></div>}
             <div className="event-link-explainer"><Info size={14} /><span>Events link by a shared production record ID when provided. Otherwise AnaLens matches date and line, then applies mapped shift and product fields to avoid ambiguous joins. Unlinked events can still be included in the category Pareto.</span></div>
+            <MappingProfileToolbar kind="downtime" profiles={downtimeProfiles} selectedId={downtimeProfileId} mappedCount={Object.values(downtimeMapping).filter(Boolean).length}
+              onSelect={(id) => { setDowntimeProfileId(id); const profile = downtimeProfiles.find((item) => item.id === id); if (profile) onApplyMappingProfile(profile); }}
+              onSave={() => onSaveMappingProfile('downtime', downtimeHeaders, downtimeMapping)} onDelete={onDeleteMappingProfile} />
             <div className="mapping-grid event-mapping-grid">
               {DOWNTIME_FIELD_DEFINITIONS.map((field) => (
                 <div className="mapping-row" key={field.key}>
@@ -770,6 +1085,81 @@ function DataWorkspace({ dataset, workbook, sheetName, activeRows, headers, mapp
         <div className="panel-heading"><div><h3>Current analysis dataset</h3><p>The data currently powering your overview dashboard</p></div><span className={dataset.source === 'demo' ? 'demo-pill' : 'live-pill'}><span />{dataset.source === 'demo' ? 'SYNTHETIC' : 'UPLOADED'}</span></div>
         <div className="active-data-stats"><div><span>DATASET</span><strong>{dataset.name}</strong></div><div><span>PRODUCTION ROWS</span><strong>{fmtNumber(dataset.productionRows.length)}</strong></div><div><span>DOWNTIME EVENTS</span><strong>{fmtNumber(dataset.downtimeEvents.length)}</strong></div></div>
       </section>
+    </div>
+  );
+}
+
+
+function SessionsWorkspace({ sessions, error, onRefresh, onSaveCurrent, onOpen, onRename, onDelete, onExportPackage, onImportPackage }: {
+  sessions: AnalysisSessionSummary[];
+  error: string;
+  onRefresh: () => void;
+  onSaveCurrent: () => void;
+  onOpen: (id: string) => void;
+  onRename: (id: string, name: string) => Promise<void>;
+  onDelete: (id: string) => void;
+  onExportPackage: (id: string) => void;
+  onImportPackage: (file: File) => void;
+}) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const importInputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div className="page-content sessions-page">
+      <section className="page-heading">
+        <div><div className="eyebrow">LOCAL WORKSPACE <span className="eyebrow-line" /></div><h1>Saved analyses.</h1><p>Reopen a previous dataset with its filters and record inspection context intact.</p></div>
+        <div className="heading-actions">
+          <button className="button-secondary" onClick={onRefresh}><RefreshCw size={15} />Refresh list</button>
+          <button className="button-secondary" onClick={() => importInputRef.current?.click()}><FileUp size={15} />Import package</button>
+          <button className="button-primary" onClick={onSaveCurrent}><Save size={15} />Save current analysis</button>
+          <input ref={importInputRef} className="sr-only" type="file" accept=".json,application/json" onChange={(event) => { const file = event.target.files?.[0]; if (file) onImportPackage(file); event.target.value = ''; }} />
+        </div>
+      </section>
+      <div className="privacy-banner"><ShieldCheck size={18} /><div><strong>Stored only in this browser profile.</strong><span>Saved datasets use IndexedDB on this device. JSON packages can be exported and transferred manually. Clearing this site's browser data can remove local copies.</span></div><span className="privacy-badge">LOCAL STORAGE</span></div>
+      {error && <div className="file-error"><AlertTriangle size={15} />{error}</div>}
+      {sessions.length ? (
+        <div className="session-grid">
+          {sessions.map((session) => (
+            <article className="panel session-card" key={session.id}>
+              <div className="session-card-heading">
+                <div className="session-card-icon"><Database size={18} /></div>
+                <span className={session.source === 'demo' ? 'demo-pill' : 'live-pill'}><span />{session.source === 'demo' ? 'SYNTHETIC' : 'UPLOADED'}</span>
+              </div>
+              {editingId === session.id ? (
+                <form className="session-rename-form" onSubmit={(event) => { event.preventDefault(); void onRename(session.id, editingName).then(() => setEditingId(null)).catch(() => undefined); }}>
+                  <input aria-label="Saved analysis name" className="session-rename-input" maxLength={80} value={editingName} onChange={(event) => setEditingName(event.target.value)} />
+                  <button className="small-action" type="submit" disabled={!editingName.trim()}>Save name</button>
+                  <button className="small-action" type="button" onClick={() => setEditingId(null)}>Cancel</button>
+                </form>
+              ) : (
+                <>
+                  <h3>{session.name}</h3>
+                  <p className="session-card-updated">Last saved {new Date(session.updatedAt).toLocaleString()}</p>
+                </>
+              )}
+              <div className="session-card-stats">
+                <div><strong>{fmtNumber(session.productionRowCount)}</strong><span>PRODUCTION ROWS</span></div>
+                <div><strong>{fmtNumber(session.downtimeEventCount)}</strong><span>DOWNTIME EVENTS</span></div>
+              </div>
+              <div className="session-card-actions">
+                <button className="button-primary" onClick={() => onOpen(session.id)}><FolderOpen size={14} />Open analysis</button>
+                <button className="small-action" onClick={() => onExportPackage(session.id)}><FileJson size={13} />Export JSON</button>
+                <button className="small-action" onClick={() => { setEditingId(session.id); setEditingName(session.name); }}><Pencil size={13} />Rename</button>
+                <button className="small-action danger-action" onClick={() => onDelete(session.id)}><Trash2 size={13} />Delete</button>
+              </div>
+              <div className="session-card-footer">Created {new Date(session.createdAt).toLocaleDateString()}</div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <section className="panel sessions-empty-state">
+          <div className="sessions-empty-icon"><FolderOpen size={24} /></div>
+          <h2>No saved analyses yet.</h2>
+          <p>Save the current demo or an uploaded dataset to create a reusable analysis session. Filters and selected source records are stored with it.</p>
+          <button className="button-primary" onClick={onSaveCurrent}><Save size={15} />Save current analysis</button>
+        </section>
+      )}
     </div>
   );
 }
