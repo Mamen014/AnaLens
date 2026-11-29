@@ -127,6 +127,26 @@ describe('cross-session comparison scopes', () => {
     expect(equipment?.relativeChangePercent).toBeNull();
   });
 
+
+  it('reports relative downtime change when the baseline contains recorded loss', () => {
+    const equipmentEvents = dataset.downtimeEvents.filter((event) => event.category === 'Equipment');
+    const baseline: Dataset = { ...dataset, downtimeEvents: equipmentEvents };
+    const comparison: Dataset = {
+      ...dataset,
+      downtimeEvents: equipmentEvents.map((event) => ({ ...event, durationMinutes: event.durationMinutes / 2 })),
+    };
+    const scope = { startDate: '2026-10-01', endDate: '2026-10-30', lineId: 'all', shift: 'all', productId: 'all' };
+    const result = createOperationalComparison(
+      { label: 'Before', dataset: baseline, scope },
+      { label: 'After', dataset: comparison, scope },
+    );
+    const equipment = result.downtimeCategories.find((item) => item.category === 'Equipment');
+    expect(equipment?.relativeChangePercent).toBeCloseTo(-50, 5);
+    const report = buildOperationalComparisonReport(result, 'Equipment maintenance', 'Bearing replacement');
+    expect(report).toContain('Change %');
+    expect(report).toContain('-50.0%');
+  });
+
   it('escapes user-provided initiative details in the downloadable report', () => {
     const result = createOperationalComparison(
       { label: 'Before', dataset, scope: { startDate: '2026-10-01', endDate: '2026-10-10', lineId: 'all', shift: 'all', productId: 'all' } },

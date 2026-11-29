@@ -255,6 +255,7 @@ export function buildOperationalComparisonReport(
     '<tr><td>' + escapeHtml(item.category) + '</td><td>' + formatNumber(item.baselineMinutes) +
     '</td><td>' + formatNumber(item.comparisonMinutes) +
     '</td><td>' + (item.deltaMinutes > 0 ? '+' : '') + formatNumber(item.deltaMinutes) +
+    '</td><td>' + (item.relativeChangePercent === null ? 'Unavailable' : (item.relativeChangePercent > 0 ? '+' : '') + item.relativeChangePercent.toFixed(1) + '%') +
     '</td><td>' + (item.baselineShare * 100).toFixed(1) + '% → ' + (item.comparisonShare * 100).toFixed(1) + '%</td></tr>',
   ).join('');
 
@@ -280,8 +281,8 @@ export function buildOperationalComparisonReport(
     '<tr><td>Categorized event downtime (minutes)</td><td>' + formatNumber(result.baseline.downtimeMinutes) + '</td><td>' + formatNumber(result.comparison.downtimeMinutes) + '</td><td>' + (result.downtimeMinutesDelta > 0 ? '+' : '') + formatNumber(result.downtimeMinutesDelta) + '</td></tr>' +
     '<tr><td>Event downtime per 100 planned hours</td><td>' + (result.baseline.downtimeMinutesPer100PlannedHours === null ? 'Unavailable' : formatNumber(result.baseline.downtimeMinutesPer100PlannedHours)) + '</td><td>' + (result.comparison.downtimeMinutesPer100PlannedHours === null ? 'Unavailable' : formatNumber(result.comparison.downtimeMinutesPer100PlannedHours)) + '</td><td>—</td></tr>' +
     '</tbody></table>' +
-    '<h2>Downtime category movement</h2><table><thead><tr><th>Category</th><th>Baseline min</th><th>Comparison min</th><th>Difference min</th><th>Share of categorized loss</th></tr></thead><tbody>' +
-    (categoryRows || '<tr><td colspan="5">No categorized downtime events in either scope.</td></tr>') +
+    '<h2>Downtime category movement</h2><table><thead><tr><th>Category</th><th>Baseline min</th><th>Comparison min</th><th>Difference min</th><th>Change %</th><th>Share of categorized loss</th></tr></thead><tbody>' +
+    (categoryRows || '<tr><td colspan="6">No categorized downtime events in either scope.</td></tr>') +
     '</tbody></table>' +
     '<div class="note"><strong>Interpretation boundary</strong><p>This is a descriptive comparison, not proof that an improvement initiative caused the observed differences. Results can also reflect product mix, shift mix, planned-time definitions, production scheduling, event logging coverage, and other operating conditions. Event downtime is reported separately and is not added again to OEE availability.</p></div>' +
     '</body></html>';

@@ -26,6 +26,12 @@ const decimal = (value: number): string =>
 const percent = (value: number | null): string =>
   value === null ? '—' : (value * 100).toFixed(1) + '%';
 
+function kpiDeltaTone(key: string, delta: number | null): string {
+  if (delta === null || delta === 0) return '';
+  const favorable = key === 'rejectRate' ? delta < 0 : delta > 0;
+  return favorable ? 'comparison-positive' : 'comparison-negative';
+}
+
 function downloadReport(result: OperationalComparison, initiativeName: string, initiativeNotes: string) {
   const html = buildOperationalComparisonReport(result, initiativeName, initiativeNotes);
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
@@ -153,7 +159,7 @@ function ComparisonMetricTable({ result }: { result: OperationalComparison }) {
                 <td><strong>{item.label}</strong></td>
                 <td>{percent(item.baseline.value)}</td>
                 <td>{percent(item.comparison.value)}</td>
-                <td className={item.deltaPercentagePoints === null ? '' : item.deltaPercentagePoints > 0 ? 'comparison-positive' : item.deltaPercentagePoints < 0 ? 'comparison-negative' : ''}>
+                <td className={kpiDeltaTone(item.key, item.deltaPercentagePoints)}>
                   {item.deltaPercentagePoints === null ? '—' : (item.deltaPercentagePoints > 0 ? '+' : '') + item.deltaPercentagePoints.toFixed(2) + ' pp'}
                 </td>
                 <td><span className={'comparison-status ' + item.status}>{item.status}</span></td>
@@ -270,6 +276,11 @@ export function ComparisonWorkspace({
     );
   }, [baselineSession, comparisonSession, baselineScope, comparisonScope, scopeErrors]);
 
+  const downtimeIntensityDelta = result &&
+    result.baseline.downtimeMinutesPer100PlannedHours !== null &&
+    result.comparison.downtimeMinutesPer100PlannedHours !== null
+      ? result.comparison.downtimeMinutesPer100PlannedHours - result.baseline.downtimeMinutesPer100PlannedHours
+      : null;
   const hasSelection = Boolean(baselineSession && comparisonSession);
   const isLoading = baselineLoading || comparisonLoading;
 
@@ -342,7 +353,7 @@ export function ComparisonWorkspace({
       ) : result ? (
         <>
           <section className="comparison-overview-grid">
-            <article className="panel comparison-overview-card"><div><Clock3 size={16} /><span>EVENT DOWNTIME PER 100 PLANNED HOURS</span></div><div className="comparison-overview-values"><strong>{result.baseline.downtimeMinutesPer100PlannedHours === null ? '—' : decimal(result.baseline.downtimeMinutesPer100PlannedHours) + ' min'}</strong><span>→</span><strong>{result.comparison.downtimeMinutesPer100PlannedHours === null ? '—' : decimal(result.comparison.downtimeMinutesPer100PlannedHours) + ' min'}</strong></div><p>Normalized event loss intensity. Not part of OEE availability.</p></article>
+            <article className="panel comparison-overview-card"><div><Clock3 size={16} /><span>EVENT DOWNTIME PER 100 PLANNED HOURS</span></div><div className="comparison-overview-values"><strong>{result.baseline.downtimeMinutesPer100PlannedHours === null ? '—' : decimal(result.baseline.downtimeMinutesPer100PlannedHours) + ' min'}</strong><span>→</span><strong>{result.comparison.downtimeMinutesPer100PlannedHours === null ? '—' : decimal(result.comparison.downtimeMinutesPer100PlannedHours) + ' min'}</strong></div><p>{downtimeIntensityDelta === null ? 'Normalized event loss intensity. Not part of OEE availability.' : 'Difference: ' + (downtimeIntensityDelta > 0 ? '+' : '') + decimal(downtimeIntensityDelta) + ' minutes per 100 planned hours. Not part of OEE availability.'}</p></article>
             <article className="panel comparison-overview-card"><div><Gauge size={16} /><span>OVERALL EQUIPMENT EFFECTIVENESS</span></div><div className="comparison-overview-values"><strong>{percent(result.baseline.kpis.oee.value)}</strong><span>→</span><strong>{percent(result.comparison.kpis.oee.value)}</strong></div><p>{result.metrics.find((item) => item.key === 'oee')?.deltaPercentagePoints === null ? 'OEE difference unavailable from current input coverage.' : 'Difference: ' + (result.metrics.find((item) => item.key === 'oee')!.deltaPercentagePoints! > 0 ? '+' : '') + result.metrics.find((item) => item.key === 'oee')!.deltaPercentagePoints!.toFixed(2) + ' percentage points'}</p></article>
             <article className="panel comparison-overview-card"><div><BarChart3 size={16} /><span>TOTAL PRODUCTION OUTPUT</span></div><div className="comparison-overview-values"><strong>{number(result.baseline.kpis.totalOutput)}</strong><span>→</span><strong>{number(result.comparison.kpis.totalOutput)}</strong></div><p>Difference: {(result.totalOutputDelta > 0 ? '+' : '') + number(result.totalOutputDelta)} units</p></article>
             <article className="panel comparison-overview-card"><div><Wrench size={16} /><span>CATEGORIZED EVENT DOWNTIME</span></div><div className="comparison-overview-values"><strong>{number(result.baseline.downtimeMinutes)} min</strong><span>→</span><strong>{number(result.comparison.downtimeMinutes)} min</strong></div><p>Difference: {(result.downtimeMinutesDelta > 0 ? '+' : '') + number(result.downtimeMinutesDelta)} minutes</p></article>
@@ -351,17 +362,18 @@ export function ComparisonWorkspace({
           <ComparisonMetricTable result={result} />
 
           <section className="panel comparison-results-panel">
-            <div className="panel-heading"><div><h3>Downtime category movement</h3><p>Positive minute difference means more recorded time in that category in the comparison scope.</p></div><span className="panel-tag">{result.downtimeCategories.length} CATEGORIES</span></div>
+            <div className="panel-heading"><div><h3>Downtime category movement</h3><p>Positive minute difference means more recorded time. Relative change is omitted when the baseline is zero.</p></div><span className="panel-tag">{result.downtimeCategories.length} CATEGORIES</span></div>
             {result.downtimeCategories.length ? (
               <div className="table-wrap">
                 <table className="comparison-table comparison-loss-table">
-                  <thead><tr><th>CATEGORY</th><th>BASELINE MIN</th><th>COMPARISON MIN</th><th>DIFFERENCE MIN</th><th>SHARE CHANGE</th></tr></thead>
+                  <thead><tr><th>CATEGORY</th><th>BASELINE MIN</th><th>COMPARISON MIN</th><th>DIFFERENCE MIN</th><th>CHANGE %</th><th>SHARE CHANGE</th></tr></thead>
                   <tbody>{result.downtimeCategories.map((item) => (
                     <tr key={item.category}>
                       <td><strong>{item.category}</strong></td>
                       <td>{number(item.baselineMinutes)}</td>
                       <td>{number(item.comparisonMinutes)}</td>
                       <td className={item.deltaMinutes > 0 ? 'comparison-negative' : item.deltaMinutes < 0 ? 'comparison-positive' : ''}>{item.deltaMinutes > 0 ? '+' : ''}{number(item.deltaMinutes)}</td>
+                      <td>{item.relativeChangePercent === null ? '—' : (item.relativeChangePercent > 0 ? '+' : '') + item.relativeChangePercent.toFixed(1) + '%'}</td>
                       <td>{(item.baselineShare * 100).toFixed(1)}% → {(item.comparisonShare * 100).toFixed(1)}% ({item.deltaSharePercentagePoints > 0 ? '+' : ''}{item.deltaSharePercentagePoints.toFixed(1)} pp)</td>
                     </tr>
                   ))}</tbody>
